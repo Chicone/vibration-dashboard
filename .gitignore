@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Conda
+.env
+.venv
+venv/
+conda-meta/
+
+# PyCharm
+.idea/
+
+# macOS
+.DS_Store
+
+# Generated backend data
+backend/data/
+
+# Node
+node_modules/
+
+# Logs
+*.log

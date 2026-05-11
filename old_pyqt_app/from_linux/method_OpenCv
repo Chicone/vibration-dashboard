@@ -1,0 +1,242 @@
+import cv2
+import math
+import time
+import numpy as np
+import scipy.spatial.distance as spsd
+import matplotlib.pyplot as plt
+import pyopencl as cl
+
+
+def send_gpu_job(queue, ctx, bld, mf,  a, b, data_points, workers):
+    a_buf = cl.Buffer(ctx, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=a)
+    b_buf = cl.Buffer(ctx, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=b)
+    dest_buf = cl.Buffer(ctx, mf.WRITE_ONLY, a.nbytes)
+
+    # build the Kernel
+    # bld = cl.Program(ctx, kernel_prod).build()
+
+    global_size = (data_points,)
+    local_size = (workers,)
+
+    # preferred_multiple = cl.Kernel(bld, 'kernel_prod').get_work_group_info( \
+    #     cl.kernel_work_group_info.PREFERRED_WORK_GROUP_SIZE_MULTIPLE, \
+    #     device)
+    #
+    # print("Data points:", data_points)
+    # print("Workers:", workers)
+    # print("Preferred work group size multiple:", preferred_multiple)
+    #
+    # if (workers % preferred_multiple):
+    #     print("Number of workers not a preferred multiple (%d*N)." \
+    #           % (preferred_multiple))
+    #     print("Performance may be reduced.")
+
+    exec_evt = bld.kernel_prod(queue, global_size, local_size, a_buf, b_buf, dest_buf)
+    exec_evt.wait()
+    c = np.empty_like(a)
+    cl.enqueue_read_buffer(queue, dest_buf, c).wait()
+
+    return c
+
+
+def get_opfl(img1, img2, win_size_lk):
+    # spatial derivatives for t0 and t1
+    sobelx0 = cv2.Sobel(img1, cv2.CV_64F, 1, 0, ksize=3)
+    sobely0 = cv2.Sobel(img1, cv2.CV_64F, 0, 1, ksize=3)
+    sobelx1 = cv2.Sobel(img2, cv2.CV_64F, 1, 0, ksize=3)
+    sobely1 = cv2.Sobel(img2, cv2.CV_64F, 0, 1, ksize=3)
+
+    # average of t0 and t1
+    Ix = (sobelx0 + sobelx1) / 2.
+    Iy = (sobely0 + sobely1) / 2.
+
+    # low pass filter images at t0 and t1
+    prevGauss = cv2.GaussianBlur(img1, (3, 3), 0)
+    currentGauss = cv2.GaussianBlur(img2, (3, 3), 0)
+
+    # calculate difference of intensities between t0 and t1
+    It = currentGauss - prevGauss
+    It_bt = prevGauss - currentGauss
+
+    # size of the image
+    [x, y] = img2.shape
+
+    xgrid, ygrid = np.meshgrid(np.arange(y), np.arange(x))
+
+    U = np.zeros((x, y))
+    V = np.zeros((x, y))
+
+    # use filtering to sum gradient terms around each pixel
+    sumKernel = np.ones((win_size_lk, win_size_lk))
+    Ix2Sum = cv2.filter2D(np.double(Ix * Ix), -1, sumKernel)
+    Iy2Sum = cv2.filter2D(np.double(Iy * Iy), -1, sumKernel)
+    IxySum = cv2.filter2D(np.double(Ix * Iy), -1, sumKernel)
+    IxtSum = cv2.filter2D(np.double(Ix * It), -1, sumKernel)
+    IytSum = cv2.filter2D(np.double(Iy * It), -1, sumKernel)
+    Ixt_btSum = cv2.filter2D(np.double(Ix * It_bt), -1, sumKernel)
+    Iyt_btSum = cv2.filter2D(np.double(Iy * It_bt), -1, sumKernel)
+
+    # calculate velocities using formulae
+    denom = (Ix2Sum * Iy2Sum - IxySum * IxySum)
+    denom[denom==0.] = 1e-6
+    U = (-Iy2Sum * IxtSum + IxySum * IytSum) / denom
+    V = (IxySum * IxtSum - Ix2Sum * IytSum) / denom
+
+    U_bt = (-Iy2Sum * Ixt_btSum + IxySum * Iyt_btSum) / denom
+    V_bt = (IxySum * Ixt_btSum - Ix2Sum * Iyt_btSum) / denom
+
+    # ax = plt.gca()  # axis handle
+    # ax.invert_yaxis()  # invert vertica axis for proper plot over image
+    #
+    # # show arrows. Reduce/increase the scale to make arrow longer/shorter
+    # plt.quiver(xgrid[::10, ::10], ygrid[::10, ::10], U[::10, ::10], V[::10, ::10], scale=20, scale_units='inches')
+    # plt.quiver(50, 50, np.sum(U), np.sum(V), scale=40, scale_units='inches')
+    # # show image
+    # plt.imshow(img2, cmap=plt.get_cmap('gray'))
+    # plt.pause(0.0001)
+    # plt.clf()
+
+    return U, V, U_bt, V_bt
+
+def my_lktrack(ctx, bld, queue, mf, img1, img2, ptsI, nPtsI, winsize_ncc=10, win_size_lk=5, method=cv2.TM_CCOEFF_NORMED):
+    """
+    **SUMMARY**
+
+    Lucas-Kanede Tracker with pyramids
+
+    **PARAMETERS**
+
+    img1 - Previous image or image containing the known bounding box (Numpy array)
+    img2 - Current image
+    ptsI - Points to track from the first image
+           Format ptsI[0] - x1, ptsI[1] - y1, ptsI[2] - x2, ..
+    nPtsI - Number of points to track from the first image
+    winsize_ncc - size of the search window at each pyramid level in LK tracker (in int)
+    method - Paramete specifying the comparison method for normalized cross correlation
+             (see http://opencv.itseez.com/modules/imgproc/doc/object_detection.html?highlight=matchtemplate#cv2.matchTemplate)
+
+    **RETURNS**
+
+    fb - forward-backward confidence value. (corresponds to euclidean distance between).
+    ncc - normCrossCorrelation values
+    status - Indicates positive tracks. 1 = PosTrack 0 = NegTrack
+    ptsJ - Calculated Points of second image
+
+    """
+    start1 = time.time()
+    template_pt = []
+    target_pt = []
+    fb_pt = []
+    ptsJ = [-1] * len(ptsI)
+
+    for i in range(nPtsI):
+        template_pt.append((ptsI[2 * i], ptsI[2 * i + 1]))
+        target_pt.append((ptsI[2 * i], ptsI[2 * i + 1]))
+        fb_pt.append((ptsI[2 * i], ptsI[2 * i + 1]))
+
+    template_pt = np.asarray(template_pt, dtype="float32")
+    target_pt = np.asarray(target_pt, dtype="float32")
+    fb_pt = np.asarray(fb_pt, dtype="float32")
+
+    start2 = time.time()
+    target_pt, status, track_error = cv2.calcOpticalFlowPyrLK(img1, img2, template_pt, target_pt,
+                                                              winSize=(win_size_lk, win_size_lk),
+                                                              flags=cv2.OPTFLOW_USE_INITIAL_FLOW,
+                                                              criteria=(
+                                                              cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 20, 0.3))
+
+    fb_pt, status_bt, track_error_bt = cv2.calcOpticalFlowPyrLK(img2, img1, target_pt, fb_pt,
+                                                                winSize=(win_size_lk, win_size_lk),
+                                                                flags=cv2.OPTFLOW_USE_INITIAL_FLOW,
+                                                                criteria=(
+                                                                cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 20,
+                                                                0.3))
+
+    end2 = time.time()
+    status = status & status_bt
+    ncc = normCrossCorrelation(img1, img2, template_pt, target_pt, status, winsize_ncc, method)
+    fb = euclideanDistance(template_pt, target_pt)
+
+    newfb = -1 * np.ones(len(fb))
+    newncc = -1 * np.ones(len(ncc))
+    for i in np.argwhere(status):
+        i = i[0]
+        ptsJ[2 * i] = target_pt[i][0]
+        ptsJ[2 * i + 1] = target_pt[i][1]
+        newfb[i] = fb[i]
+        newncc[i] = ncc[i]
+
+
+
+    end1 = time.time()
+    mtime1 = end1 - start1
+    mtime2 = end2
+    print   "total time: ", mtime1
+    print   "time: ", mtime2/mtime1*100, '%'
+
+    return newfb, newncc, status, ptsJ
+
+
+def euclideanDistance(point1, point2):
+    """
+    **SUMMARY**
+
+    Calculates eculidean distance between two points
+
+    **PARAMETERS**
+
+    point1 - vector of points
+    point2 - vector of points with same length
+
+    **RETURNS**
+
+    match = returns a vector of eculidean distance
+    """
+    match = ((point1[:, 0] - point2[:, 0]) ** 2 + (point1[:, 1] - point2[:, 1]) ** 2) ** 0.5
+    return match
+
+
+def normCrossCorrelation(img1, img2, pt0, pt1, status, winsize, method=cv2.TM_CCOEFF_NORMED):
+    """
+    **SUMMARY**
+
+    Calculates normalized cross correlation for every point.
+
+    **PARAMETERS**
+
+    img1 - Image 1.
+    img2 - Image 2.
+    pt0 - vector of points of img1
+    pt1 - vector of points of img2
+    status - Switch which point pairs should be calculated.
+             if status[i] == 1 => match[i] is calculated.
+             else match[i] = 0.0
+    winsize- Size of quadratic area around the point
+             which is compared.
+    method - Specifies the way how image regions are compared. see cv2.matchTemplate
+
+    **RETURNS**
+
+    match - Output: Array will contain ncc values.
+            0.0 if not calculated.
+
+    """
+
+    # start1 = time.time()
+    # end2 = 0
+    nPts = len(pt0)
+    match = np.zeros(nPts)
+    for i in np.argwhere(status):
+        # start2 = time.time()
+        i = i[0]
+        patch1 = cv2.getRectSubPix(img1, (winsize, winsize), tuple(pt0[i]))
+        patch2 = cv2.getRectSubPix(img2, (winsize, winsize), tuple(pt1[i]))
+        match[i] = cv2.matchTemplate(patch1, patch2, method)
+        # end2tmp = time.time()
+        # end2 = end2 + (end2tmp- start2)
+    # end1 = time.time()
+    # mtime1 = end1 - start1
+    # mtime2 = end2
+    # print   "total time: ", mtime1*1000
+    # print   "time: ", mtime2*1000
+    return match

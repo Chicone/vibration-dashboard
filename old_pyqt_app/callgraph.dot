@@ -1,0 +1,29 @@
+digraph "callgraph" {
+  F7fb7b5a3d1a0 [label="communicate\n10 163 325 000"];
+  F7fb7b5a3d560 [label="_communicate\n10 163 271 000"];
+  F7fb7b5a43790 [label="_communicate_with_select\n10 163 077 999"];
+  F7fb7b5a44a30 [label="<select.select>\n10 161 500 000"];
+  F7fb7b5b4b5e0 [label="<module> <cycle 17>\n11 152 168 998"];
+  F7fb7b5b513d0 [label="<module>\n11 122 505 000"];
+  F7fb7b5c09eb0 [label="<module>\n11 112 383 999"];
+  F7fb7b5c0b5a0 [label="pickle_load\n11 104 877 000"];
+  F7fb7b5c0e540 [label="get_fontconfig_fonts\n10 183 714 000"];
+  F7fb7b5c0f650 [label="findSystemFonts\n10 245 764 000"];
+  F7fb7b5c13b10 [label="createFontList\n840 811 000"];
+  F7fb7b5c1c2a0 [label="<cPickle.load>\n11 104 830 999"];
+  F7fb7b5c1df00 [label="__init__:1016\n11 087 071 000"];
+  F7fb7b5f21f00 [label="<cycle 17>\n11 152 168 998"];
+  F7fb7b5a3d1a0 -> F7fb7b5a3d560 [weight=3,label="10 163 271 000 (2x)"];
+  F7fb7b5a3d560 -> F7fb7b5a43790 [weight=3,label="10 163 077 999 (2x)"];
+  F7fb7b5a43790 -> F7fb7b5a44a30 [weight=3,label="10 161 500 000 (70x)"];
+  F7fb7b5b4b5e0 -> F7fb7b5b513d0 [weight=3,label="11 122 505 000 (1x)"];
+  F7fb7b5b513d0 -> F7fb7b5c09eb0 [weight=3,label="11 112 383 999 (1x)"];
+  F7fb7b5c09eb0 -> F7fb7b5c0b5a0 [weight=3,label="11 104 877 000 (1x)"];
+  F7fb7b5c0b5a0 -> F7fb7b5c1c2a0 [weight=3,label="11 104 830 999 (1x)"];
+  F7fb7b5c0e540 -> F7fb7b5a3d1a0 [weight=3,label="10 163 325 000 (2x)"];
+  F7fb7b5c0f650 -> F7fb7b5c0e540 [weight=3,label="10 183 714 000 (2x)"];
+  F7fb7b5c1c2a0 -> F7fb7b5c1df00 [weight=3,label="11 087 071 000 (1x)"];
+  F7fb7b5c1df00 -> F7fb7b5c0f650 [weight=3,label="10 245 764 000 (4x)"];
+  F7fb7b5c1df00 -> F7fb7b5c13b10 [weight=3,label="840 811 000 (2x)"];
+  F7fb7b5f21f00 -> F7fb7b5b4b5e0 [weight=3,label="22 304 337 996 (0x)"];
+}
